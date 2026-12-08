@@ -97,6 +97,8 @@ export interface UploadPart {
 
 export interface DownloadLogEntry {
   time: string;
+  /** 过期时间（ISO），供定时任务清理过期日志 */
+  expires?: string;
   key: string;
   name: string;
   size: number;
@@ -114,6 +116,8 @@ export interface DownloadLogEntry {
 
 export interface UploadLogEntry {
   time: string;
+  /** 过期时间（ISO），供定时任务清理过期日志 */
+  expires?: string;
   key: string;
   name: string;
   size: number;
@@ -160,6 +164,8 @@ export interface ModerationConfig {
 
 export interface ModerationLogEntry {
   time: string;
+  /** 过期时间（ISO），供定时任务清理过期日志 */
+  expires?: string;
   key: string;
   name: string;
   size: number;

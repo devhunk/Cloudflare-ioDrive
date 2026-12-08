@@ -90,8 +90,9 @@ moderationAdminRoutes.get('/logs', async (c) => {
   const meta = createMetadataStore(c.env);
   const { keys } = await meta.list(MODERATION_LOG_PREFIX, { limit: 500 });
   const logs: ModerationLogEntry[] = [];
-  for (const key of keys) {
-    const entry = await meta.get<ModerationLogEntry>(key);
+  // 批量读取，避免逐 key get() 的 N+1 subrequest
+  const entries = await meta.getMany<ModerationLogEntry>(keys);
+  for (const entry of entries) {
     if (entry) logs.push(entry);
   }
   logs.sort((a, b) => b.time.localeCompare(a.time));

@@ -28,6 +28,7 @@ import { moderationAdminRoutes } from './moderation-admin';
 import { rateLimitMiddleware } from './rate-limit';
 import { getSafeImageContentType } from './upload-utils';
 import { assertSafeStorageKey } from './storage-path';
+import { runMaintenance } from './maintenance';
 import { isDemoEnvironment, isDemoWrite } from './demo-mode';
 
 const app = new Hono<{ Bindings: Env }>();
@@ -292,4 +293,13 @@ app.onError((error, c) => {
   return c.json({ error: '服务器内部错误' }, 500);
 });
 
-export default app;
+// ── Worker 入口 ───────────────────────────
+// fetch: 原有 Hono 应用（未改动任何路由）；
+// scheduled: Cron Trigger（见 wrangler.toml 的 [triggers]）驱动的过期数据清理。
+
+export default {
+  fetch: (request: Request, env: Env, ctx: ExecutionContext) => app.fetch(request, env, ctx),
+  scheduled: (event: ScheduledController, env: Env, ctx: ExecutionContext) => {
+    ctx.waitUntil(runMaintenance(env));
+  },
+};

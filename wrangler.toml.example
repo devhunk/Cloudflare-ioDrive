@@ -68,6 +68,12 @@ migrations_dir = "database/migrations"
 # limit = 100
 # period = 60
 
+# ── 定时任务（过期数据清理） ────────────────────────────
+# 每 30 分钟触发一次 scheduled()，调用 src/maintenance.ts 的 runMaintenance()：
+# 清理过期的分片上传会话、_multipart/ 残留，以及过期的 _ul_logs/、_dl_logs/、_moderation_logs/ 日志。
+[triggers]
+crons = ["*/30 * * * *"]
+
 [observability]
 enabled = true
 [observability.logs]

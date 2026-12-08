@@ -1,6 +1,6 @@
 # ============================================================
 #  ioDrive 简化部署工作流
-#  只需 3 个必需 Secrets，其他自动配置
+#  3 个必需 Secrets（第 4 个 ADMIN_PASS 按条件配置，规则见「验证 Secrets」步骤）
 # ============================================================
 name: 🚀 简化部署 ioDrive
 
@@ -44,7 +44,10 @@ jobs:
       - name: 安装依赖
         run: npm ci
 
-      - name: 验证必需的 Secrets
+      - name: 验证 Secrets 并确定管理员密码来源
+        env:
+          PROVIDED_ADMIN_PASS: ${{ secrets.ADMIN_PASS }}
+          REPO_PRIVATE: ${{ github.event.repository.private }}
         run: |
           if [ -z "${{ secrets.CLOUDFLARE_API_TOKEN }}" ]; then
             echo "❌ 缺少 Secret: CLOUDFLARE_API_TOKEN"
@@ -55,7 +58,21 @@ jobs:
             echo "❌ 缺少 Secret: CLOUDFLARE_ACCOUNT_ID"
             exit 1
           fi
-          echo "✅ 必需的 Secrets 已配置"
+
+          # 管理员密码来源三选一；本步骤在自动创建任何资源之前决定，避免白建资源
+          if [ -n "$PROVIDED_ADMIN_PASS" ]; then
+            echo "ADMIN_PASS_MODE=provided" >> "$GITHUB_ENV"
+            echo "::add-mask::$PROVIDED_ADMIN_PASS"
+            echo "✅ 管理员密码：使用仓库 Secret ADMIN_PASS（该值已在日志中屏蔽）"
+          elif [ "$REPO_PRIVATE" = "true" ]; then
+            echo "ADMIN_PASS_MODE=generated" >> "$GITHUB_ENV"
+            echo "✅ 管理员密码：未配置 Secret，将自动生成并在部署成功后的日志中显示（私有仓库，日志仅仓库成员可见）"
+          else
+            echo "❌ 公开仓库 + 未配置 ADMIN_PASS：本次运行日志对该仓库的所有可见者公开，无法把自动生成的管理员密码安全交还给你。"
+            echo "   请先在 仓库 Settings → Secrets and variables → Actions 中添加 ADMIN_PASS（自行设定的强密码），然后重新运行本工作流。"
+            echo "   或将仓库设为私有后重新运行，工作流会自动生成密码并在部署成功后显示。"
+            exit 1
+          fi
 
       - name: 自动配置 Cloudflare 资源
         env:
@@ -63,47 +80,42 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           DOMAIN: ${{ inputs.domain }}
           WORKER_NAME: ${{ inputs.worker_name }}
+          ADMIN_PASS_MODE: ${{ env.ADMIN_PASS_MODE }}
+          PROVIDED_ADMIN_PASS: ${{ secrets.ADMIN_PASS }}
         run: |
           echo "🚀 开始自动配置 Cloudflare 资源..."
-          node scripts/auto-provision.js "$CLOUDFLARE_API_TOKEN" "$CLOUDFLARE_ACCOUNT_ID" "$DOMAIN" "$WORKER_NAME" > /tmp/provision-output.txt 2>&1 || true
-          cat /tmp/provision-output.txt
+          export PROVISION_JSON=/tmp/provision.json
+          node scripts/auto-provision.js "$CLOUDFLARE_API_TOKEN" "$CLOUDFLARE_ACCOUNT_ID" "$DOMAIN" "$WORKER_NAME"
 
-          # 解析输出获取配置
-          D1_DB_ID=$(grep "D1 数据库 ID:" /tmp/provision-output.txt | awk '{print $NF}')
-          TURNSTILE_SITE_KEY=$(grep "Turnstile Site Key:" /tmp/provision-output.txt | awk '{print $NF}')
-          TURNSTILE_SECRET=$(grep "Turnstile Secret Key:" /tmp/provision-output.txt | awk '{print $NF}')
-          ADMIN_PASS=$(grep "管理员密码:" /tmp/provision-output.txt | awk '{print $NF}')
-          JWT_SECRET=$(grep "JWT Secret:" /tmp/provision-output.txt | awk '{print $NF}')
+          # 从 PROVISION_JSON 读取配置（脚本只写 JSON 文件，不打印秘密值）
+          D1_DB_ID=$(node -e "console.log(require(process.env.PROVISION_JSON).d1DatabaseId)")
+          TURNSTILE_SITE_KEY=$(node -e "console.log(require(process.env.PROVISION_JSON).turnstileSiteKey)")
+          TURNSTILE_SECRET=$(node -e "console.log(require(process.env.PROVISION_JSON).turnstileSecret)")
+          if [ "$ADMIN_PASS_MODE" = "provided" ]; then
+            ADMIN_PASS="$PROVIDED_ADMIN_PASS"
+          else
+            ADMIN_PASS=$(node -e "console.log(require(process.env.PROVISION_JSON).adminPass)")
+          fi
+          JWT_SECRET=$(node -e "console.log(require(process.env.PROVISION_JSON).jwtSecret)")
+
+          # 先屏蔽秘密值，之后任何输出都不会泄露
+          echo "::add-mask::$TURNSTILE_SECRET"
+          # 仅当密码来自仓库 Secret 时屏蔽；私有仓库自动生成的分支要在最后一步显示出来
+          if [ "$ADMIN_PASS_MODE" != "generated" ]; then
+            echo "::add-mask::$ADMIN_PASS"
+          fi
+          echo "::add-mask::$JWT_SECRET"
 
           # 保存到环境变量供后续步骤使用
-          echo "D1_DB_ID=$D1_DB_ID" >> $GITHUB_ENV
-          echo "TURNSTILE_SITE_KEY=$TURNSTILE_SITE_KEY" >> $GITHUB_ENV
-          echo "TURNSTILE_SECRET=$TURNSTILE_SECRET" >> $GITHUB_ENV
-          echo "ADMIN_PASS=$ADMIN_PASS" >> $GITHUB_ENV
-          echo "JWT_SECRET=$JWT_SECRET" >> $GITHUB_ENV
-
-          # 保存完整输出供用户查看
-          echo "PROVISION_OUTPUT=$(cat /tmp/provision-output.txt)" >> $GITHUB_ENV
+          {
+            echo "D1_DB_ID=$D1_DB_ID"
+            echo "TURNSTILE_SITE_KEY=$TURNSTILE_SITE_KEY"
+            echo "TURNSTILE_SECRET=$TURNSTILE_SECRET"
+            echo "ADMIN_PASS=$ADMIN_PASS"
+            echo "JWT_SECRET=$JWT_SECRET"
+          } >> "$GITHUB_ENV"
 
           echo "✅ 资源配置完成"
-
-      - name: 配置 R2 API 令牌（可选）
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          # 检查是否配置了 R2 API 令牌
-          if [ -n "${{ secrets.R2_ACCESS_KEY }}" ] && [ -n "${{ secrets.R2_SECRET_KEY }}" ]; then
-            echo "${{ secrets.R2_ACCESS_KEY }}" | npx wrangler secret put R2_ACCESS_KEY
-            echo "${{ secrets.R2_SECRET_KEY }}" | npx wrangler secret put R2_SECRET_KEY
-            echo "✅ R2 API 令牌已配置"
-          else
-            echo "⚠️  未配置 R2 API 令牌"
-            echo "预签名下载功能将不可用"
-            echo "如需启用，请在 GitHub Secrets 中添加："
-            echo "  R2_ACCESS_KEY"
-            echo "  R2_SECRET_KEY"
-          fi
 
       - name: 生成 wrangler.toml
         env:
@@ -132,11 +144,18 @@ jobs:
           PUBLIC_UPLOAD_PATH = "uploads/public/"
           PUBLIC_UPLOAD_MAX_BYTES = "2147483648"
 
+          [[r2_buckets]]
+          binding = "DRIVE"
+          bucket_name = "${WORKER_NAME}"
+
           [[d1_databases]]
           binding = "META_DB"
           database_name = "${WORKER_NAME}-meta"
           database_id = "${D1_DB_ID}"
           migrations_dir = "database/migrations"
+
+          [triggers]
+          crons = ["*/30 * * * *"]
 
           [observability]
           enabled = true
@@ -180,6 +199,9 @@ jobs:
           echo "✅ Worker 部署完成"
 
       - name: 部署成功
+        env:
+          ADMIN_PASS_MODE: ${{ env.ADMIN_PASS_MODE }}
+          ADMIN_PASS: ${{ env.ADMIN_PASS }}
         run: |
           echo ""
           echo "╔══════════════════════════════════════════╗"
@@ -188,6 +210,12 @@ jobs:
           echo ""
           echo "访问地址: https://${{ inputs.route_prefix }}.${{ inputs.domain }}"
           echo "管理员: admin"
-          echo "密码: ${{ env.ADMIN_PASS }}"
+          if [ "$ADMIN_PASS_MODE" = "generated" ]; then
+            # 仅「未配置 ADMIN_PASS 的私有仓库」会走到这里，日志仅仓库成员可见
+            echo "密码: $ADMIN_PASS"
+            echo "⚠️  这是本次自动生成的密码，请立即保存；如需更换请重跑本工作流或执行 wrangler secret put ADMIN_PASS"
+          else
+            echo "密码: 使用你在仓库 Secret ADMIN_PASS 中设置的值（该值不会出现在本日志中）"
+          fi
           echo ""
-          echo "⚠️  请妥善保存管理员密码！"
+          echo "提示: 公开仓库不会显示自动生成的密码；如需固定密码请在仓库 Secret 中设置 ADMIN_PASS 后重跑。"

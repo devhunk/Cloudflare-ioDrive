@@ -40,6 +40,20 @@ export function deriveCategory(key: string): Category {
   return CATEGORY.CONFIG; // fallback
 }
 
+/**
+ * 把前缀转成等价的索引范围 [lower, upper)。
+ * 不使用 LIKE 'prefix%'：分片上传的 uploadId 很长，SQLite 会报
+ * "LIKE or GLOB pattern too complex"；范围比较没有长度上限。
+ */
+export function prefixRange(prefix: string): { lower: string; upper: string } {
+  if (prefix.length === 0) return { lower: '', upper: '\uffff' };
+  const lastCode = prefix.charCodeAt(prefix.length - 1);
+  // 末位已是最大码位时无法 +1，退化为 prefix + 最大字符
+  if (lastCode >= 0xffff) return { lower: prefix, upper: prefix + '\uffff' };
+  const upper = prefix.slice(0, -1) + String.fromCharCode(lastCode + 1);
+  return { lower: prefix, upper };
+}
+
 // 抽取可索引字段
 function extractIndexedFields(key: string, value: unknown): {
   category: Category;
@@ -65,6 +79,19 @@ function extractIndexedFields(key: string, value: unknown): {
   };
 }
 
+// 读取存值时的统一解析策略：坏行（JSON 损坏）不再抛异常，而是返回 null 并告警一次。
+// 旧实现在每个调用点各自 try/catch + console.warn；集中到这里，任何走 store 的
+// 路由（含 /logs 列表、分片元数据、分享记录）都遵循同一 fail-soft 规则，
+// 一条损坏行不会让整个请求 500。
+function parseStoredValue<T>(key: string, raw: string): T | null {
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    console.warn('metadata-store: 跳过无法解析的记录', key);
+    return null;
+  }
+}
+
 // ── 接口定义 ─────────────────────────────
 
 export interface ListOptions {
@@ -79,6 +106,12 @@ export interface ListResult {
 
 export interface MetadataStore {
   get<T = unknown>(key: string): Promise<T | null>;
+  /**
+   * 批量读取：一次 SELECT ... WHERE id IN (...) 取回多条记录，
+   * 顺序与入参一致，不存在的 key 与解析失败的值返回 null。
+   * 用于避免 list() 后逐 key get() 的 N+1（D1 subrequest 预算）。
+   */
+  getMany<T = unknown>(keys: string[]): Promise<Array<T | null>>;
   put(key: string, value: unknown): Promise<void>;
   incrementCounter<T = unknown>(key: string, field: string): Promise<T | null>;
   delete(key: string | string[]): Promise<void>;
@@ -116,7 +149,32 @@ export class D1MetadataStore implements MetadataStore {
       .bind(key)
       .first<{ value: string }>();
     if (!row) return null;
-    return JSON.parse(row.value) as T;
+    return parseStoredValue<T>(key, row.value);
+  }
+
+  async getMany<T = unknown>(keys: string[]): Promise<Array<T | null>> {
+    const unique = Array.from(new Set(keys));
+    if (unique.length === 0) return [];
+
+    // 每 50 个 key 合并成一条 IN 查询，把 subrequest 数量从 N 降到 ceil(N/50)，
+    // 避免超出 D1 单次调用的 subrequest 预算
+    const values = new Map<string, string>();
+    for (let i = 0; i < unique.length; i += 50) {
+      const batch = unique.slice(i, i + 50);
+      const placeholders = batch.map(() => '?').join(',');
+      const rows = await this.db
+        .prepare(`SELECT id, value FROM kv WHERE id IN (${placeholders})`)
+        .bind(...batch)
+        .all<{ id: string; value: string }>()
+        .then(result => result.results);
+      for (const row of rows) values.set(row.id, row.value);
+    }
+
+    return keys.map(key => {
+      const value = values.get(key);
+      if (value === undefined) return null;
+      return parseStoredValue<T>(key, value);
+    });
   }
 
   async put(key: string, value: unknown): Promise<void> {
@@ -162,7 +220,8 @@ export class D1MetadataStore implements MetadataStore {
       )
       .bind(path, path, key)
       .first<{ value: string }>();
-    return row ? JSON.parse(row.value) as T : null;
+    // 与 get / getMany 同一 fail-soft 规则：坏 JSON 返回 null 并告警，不抛给调用方
+    return row ? parseStoredValue<T>(key, row.value) : null;
   }
 
   async delete(key: string | string[]): Promise<void> {
@@ -182,25 +241,29 @@ export class D1MetadataStore implements MetadataStore {
   async list(prefix: string, options: ListOptions = {}): Promise<ListResult> {
     const limit = options.limit ?? 1000;
     const cursor = options.cursor; // 上次返回的最大 id
-    const likePrefix = prefix.replace(/([\\%_])/g, '\\$1') + '%';
+    const range = prefixRange(prefix);
 
+    // 用范围查询而不是 LIKE 'prefix%'：分片上传的 uploadId 很长（R2 生成的
+    // uploadId 可达 180+ 字符，加上 '/parts/' 后 prefix 超过 45 字符），SQLite 的
+    // LIKE 会报 "LIKE or GLOB pattern too complex: SQLITE_ERROR"，导致分片元数据
+    // 永远删不掉。id >= prefix AND id < upper 与其语义等价且无长度上限。
     let rows: Array<{ id: string }>;
     if (cursor) {
       rows = await this.db
         .prepare(
-          `SELECT id FROM kv WHERE id LIKE ? ESCAPE '\\' AND id > ?
+          `SELECT id FROM kv WHERE id >= ? AND id < ? AND id > ?
            ORDER BY id LIMIT ?`
         )
-        .bind(likePrefix, cursor, limit)
+        .bind(range.lower, range.upper, cursor, limit)
         .all<{ id: string }>()
         .then(r => r.results);
     } else {
       rows = await this.db
         .prepare(
-          `SELECT id FROM kv WHERE id LIKE ? ESCAPE '\\'
+          `SELECT id FROM kv WHERE id >= ? AND id < ?
            ORDER BY id LIMIT ?`
         )
-        .bind(likePrefix, limit)
+        .bind(range.lower, range.upper, limit)
         .all<{ id: string }>()
         .then(r => r.results);
     }

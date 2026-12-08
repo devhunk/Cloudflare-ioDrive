@@ -13,16 +13,12 @@ uploadLogRoutes.get('/logs', async (c) => {
   const meta = createMetadataStore(c.env);
   const { keys } = await meta.list('_ul_logs/', { limit: 500 });
   const logs: Array<UploadLogEntry & { logKey: string }> = [];
-  for (const key of keys) {
-    try {
-      const entry = await meta.get<UploadLogEntry>(key);
-      if (entry) {
-        logs.push({ ...entry, logKey: key + '.json' });
-      }
-    } catch (error) {
-      console.warn(`Skipping invalid upload log ${key}:`, error);
-    }
-  }
+  // 批量读取（一次 IN 查询取 50 条），避免逐 key get() 的 N+1 subrequest
+  const entries = await meta.getMany<UploadLogEntry>(keys);
+  keys.forEach((key, index) => {
+    const entry = entries[index];
+    if (entry) logs.push({ ...entry, logKey: key + '.json' });
+  });
   logs.sort((a, b) => (a.time > b.time ? -1 : 1));
   return c.json({ logs });
 });
@@ -56,6 +52,9 @@ uploadLogRoutes.delete('/logs/:logKey{.+}', async (c) => {
   return c.json({ ok: true });
 });
 
+// 上传日志保留期：30 天（过期后由定时任务 runMaintenance 清理）
+const UPLOAD_LOG_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
 // ── Helper: write upload log ──
 export async function writeUploadLog(
   env: Env,
@@ -75,8 +74,10 @@ export async function writeUploadLog(
   try {
     const meta = createMetadataStore(env);
     const parsed = parseUA(info.ua);
+    const now = new Date();
     const entry: UploadLogEntry = {
-      time: new Date().toISOString(),
+      time: now.toISOString(),
+      expires: new Date(now.getTime() + UPLOAD_LOG_TTL_MS).toISOString(),
       key: info.key,
       name: info.name,
       size: info.size,

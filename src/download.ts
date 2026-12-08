@@ -12,21 +12,24 @@ import { assertSafeStorageKey } from './storage-path';
 
 export const downloadRoutes = new Hono<{ Bindings: Env }>();
 
+// 下载日志保留期：90 天（过期后由定时任务 runMaintenance 清理）
+const DOWNLOAD_LOG_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+
+function downloadLogExpiry(): string {
+  return new Date(Date.now() + DOWNLOAD_LOG_TTL_MS).toISOString();
+}
+
 // ── Download logs (MUST be before /url/:key to avoid wildcard catch) ──
 downloadRoutes.get('/logs', jwtAuth, async (c) => {
   const meta = createMetadataStore(c.env);
   const { keys } = await meta.list('_dl_logs/', { limit: 500 });
   const logs: Array<DownloadLogEntry & { logKey: string }> = [];
-  for (const key of keys) {
-    try {
-      const entry = await meta.get<DownloadLogEntry>(key);
-      if (entry) {
-        logs.push({ ...entry, logKey: key + '.json' });
-      }
-    } catch (error) {
-      console.warn(`Skipping invalid download log ${key}:`, error);
-    }
-  }
+  // 批量读取（一次 IN 查询取 50 条），避免逐 key get() 的 N+1 subrequest
+  const entries = await meta.getMany<DownloadLogEntry>(keys);
+  keys.forEach((key, index) => {
+    const entry = entries[index];
+    if (entry) logs.push({ ...entry, logKey: key + '.json' });
+  });
   logs.sort((a, b) => (a.time > b.time ? -1 : 1));
   return c.json({ logs });
 });
@@ -109,6 +112,7 @@ downloadRoutes.get('/presign/:key{.+}', jwtAuth, async (c) => {
 
   const logEntry: DownloadLogEntry = {
     time: new Date().toISOString(),
+    expires: downloadLogExpiry(),
     key,
     name,
     size: head.size,
@@ -185,6 +189,7 @@ downloadRoutes.post('/token', async (c) => {
   const parsed = parseUA(ua);
   const logEntry: DownloadLogEntry = {
     time: new Date().toISOString(),
+    expires: downloadLogExpiry(),
     key: record.key,
     name: record.name,
     size: head.size,

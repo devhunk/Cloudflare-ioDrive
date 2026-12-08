@@ -15,6 +15,8 @@ import { getPublicFileUrl } from './public-url';
 
 const MODERATION_CONFIG_KEY = '_config/moderation';
 export const MODERATION_LOG_PREFIX = '_moderation_logs/';
+// 审核日志保留期：90 天（过期后由定时任务 runMaintenance 清理）
+const MODERATION_LOG_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
 export interface ModerationResult {
   label: 'safe' | 'racy' | 'adult';
@@ -173,6 +175,7 @@ export async function moderateAndCleanup(env: Env, info: {
     // 写审核日志
     const logEntry: ModerationLogEntry = {
       time: new Date().toISOString(),
+      expires: new Date(Date.now() + MODERATION_LOG_TTL_MS).toISOString(),
       key: info.key,
       name: info.name,
       size: info.size,

@@ -51,7 +51,7 @@
 
 一直苦恼于找不到一个合适的网盘可供多人免登录下载上传，市面上的网盘基本都需要登录才能下载，还有严格的限速，而且没有发现一个很好的文件收集系统，因此诞生了这个项目。
 
-ioDrive 是一个完全运行在 Cloudflare 边缘网络上的轻量级文件管理系统。你只需要一个 Cloudflare 账号，即可在几分钟内部署属于自己的文件分享平台——无需服务器、无需数据库、无需运维。
+ioDrive 是一个完全运行在 Cloudflare 边缘网络上的轻量级文件管理系统。你只需要一个 Cloudflare 账号，即可在几分钟内部署属于自己的文件分享平台——无需自建服务器、数据库由 Cloudflare D1 托管、无需运维。
 
 ### 为什么选择 ioDrive？
 
@@ -84,23 +84,26 @@ ioDrive 是一个完全运行在 Cloudflare 边缘网络上的轻量级文件管
 
 ### 方式一：简化部署（推荐新手）⭐
 
-只需配置 **3 个 Secrets**，其他资源自动创建！
+只需配置 **3 个必需 Secrets**，第 4 个 `ADMIN_PASS` 按条件配置（规则见步骤 2）；其他资源自动创建！
 
 #### 步骤 1：Fork 仓库
 
 点击上方 **⚡ Deploy to Cloudflare** 按钮，将仓库 Fork 到你的 GitHub 账号。
 
-#### 步骤 2：配置 3 个必需 Secrets
+#### 步骤 2：配置 Secrets（3 个必需 + 条件必需的 `ADMIN_PASS`）
 
-进入你 Fork 后的仓库 → **Settings** → **Secrets and variables** → **Actions**，添加以下 3 个 Secrets：
+进入你 Fork 后的仓库 → **Settings** → **Secrets and variables** → **Actions**，添加以下 Secrets：
 
 | Secret 名称 | 说明 | 获取方式 |
 |-------------|------|----------|
 | `CLOUDFLARE_API_TOKEN` | Cloudflare API 令牌 | [创建令牌](https://dash.cloudflare.com/profile/api-tokens) → 使用「编辑 Cloudflare Workers」模板（需包含 Workers、D1、R2 权限） |
 | `CLOUDFLARE_ACCOUNT_ID` | 账户 ID | Cloudflare Dashboard 首页 → 右侧 API 区域 |
 | `DOMAIN` | 你的域名 | 你的域名（如 `example.com`） |
+| `ADMIN_PASS` | 管理员密码（**条件必需**） | 私有仓库可留空，工作流会自动生成并在部署成功后的日志中显示；**公开仓库必须自行设置**（建议强密码），否则工作流会在创建任何资源之前停止并提示你添加 |
 
 > 💡 **提示**：简化部署会自动创建 R2 存储桶、D1 数据库、Turnstile 站点，并生成管理员密码和密钥。
+>
+> ⚠️ **关于管理员密码**：仓库 Secret `ADMIN_PASS` 已配置 → 直接使用，日志不显示；未配置且仓库为**私有** → 自动生成并在部署成功后显示；未配置且仓库为**公开** → 工作流在创建资源前停止，因为公开仓库的运行日志对该仓库所有可见者公开，自动生成的密码无法安全交还给你。
 
 #### 步骤 3：一键部署
 
@@ -112,7 +115,7 @@ ioDrive 是一个完全运行在 Cloudflare 边缘网络上的轻量级文件管
    - **Worker 名称**：默认 `iodrive`，可自定义
 4. 点击 **运行**
 5. 等待部署完成（约 2-3 分钟）
-6. 部署成功后会显示访问地址和管理员密码
+6. 部署成功后能否看到管理员密码取决于步骤 2：已配置 `ADMIN_PASS` Secret → 直接使用该密码（日志中不显示）；未配置且仓库为私有 → 日志中显示本次自动生成的密码；未配置且仓库为公开 → 工作流会在创建任何资源之前停止，提示你先添加 `ADMIN_PASS` Secret 后重跑
 
 #### 功能说明
 
